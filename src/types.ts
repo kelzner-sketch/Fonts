@@ -8,7 +8,7 @@ export interface HealthResponse {
 
 export type WizardStep = "upload" | "review" | "generate" | "preview";
 
-export type Charset = "lowercase" | "letters" | "alphanumeric";
+export type Charset = "lowercase" | "letters" | "alphanumeric" | "extended";
 
 /** bbox normalized 0..1: [x0, y0, x1, y1] (top-left, bottom-right) */
 export type Bbox = [number, number, number, number];

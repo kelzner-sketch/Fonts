@@ -7,6 +7,12 @@ import { apiRequest } from "@/lib/api";
 
 const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
 const ACCEPTED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const ACCEPTED_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp"]);
+
+function isSupportedImage(file: File) {
+  const extension = file.name.slice(file.name.lastIndexOf(".")).toLowerCase();
+  return ACCEPTED_TYPES.has(file.type) || ACCEPTED_EXTENSIONS.has(extension);
+}
 
 interface UploadStepProps {
   onAnalyzed: (file: File, objectUrl: string, data: AnalyzeResponse) => void;
@@ -21,7 +27,8 @@ export function UploadStep({ onAnalyzed }: UploadStepProps) {
   const handleFile = useCallback(
     async (file: File | undefined | null) => {
       if (!file) return;
-      if (!ACCEPTED_TYPES.has(file.type)) {
+      if (loading) return;
+      if (!isSupportedImage(file)) {
         setError("Choose a PNG, JPG, or WebP image.");
         return;
       }
@@ -47,7 +54,7 @@ export function UploadStep({ onAnalyzed }: UploadStepProps) {
         setLoading(false);
       }
     },
-    [onAnalyzed],
+    [loading, onAnalyzed],
   );
 
   return (
@@ -67,6 +74,7 @@ export function UploadStep({ onAnalyzed }: UploadStepProps) {
           <div
             role="button"
             tabIndex={0}
+            aria-disabled={loading}
             onClick={() => inputRef.current?.click()}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
@@ -118,7 +126,8 @@ export function UploadStep({ onAnalyzed }: UploadStepProps) {
           <input
             ref={inputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp"
+            accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+            disabled={loading}
             className="hidden"
             onChange={(e) => {
               handleFile(e.target.files?.[0]);

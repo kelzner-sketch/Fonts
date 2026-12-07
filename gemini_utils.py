@@ -44,7 +44,7 @@ def _get_client():
 
 
 ANALYZE_PROMPT = """You are analyzing a photo of handwritten (or printed font sample) text.
-Identify every distinct, clearly legible individual character you can find (letters a-z, A-Z, and digits 0-9 only — ignore punctuation and ignore illegible/overlapping characters).
+Identify every distinct, clearly legible individual character you can find (letters a-z, A-Z, digits 0-9, the at sign @, and the asterisk * — ignore other punctuation and illegible/overlapping characters).
 
 For each character, give its tight bounding box in normalized coordinates where (0,0) is the top-left of the image and (1,1) is the bottom-right, as [x_min, y_min, x_max, y_max].
 
@@ -86,8 +86,21 @@ def analyze_handwriting(image_bytes: bytes, mime_type: str = "image/png") -> dic
     for g in data["glyphs"]:
         ch = str(g.get("char", ""))[:1]
         bbox = g.get("bbox")
-        if ch.isalnum() and ch.isascii() and isinstance(bbox, list) and len(bbox) == 4:
-            cleaned.append({"char": ch, "bbox": bbox})
+        if ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@*":
+            continue
+        if not isinstance(bbox, list) or len(bbox) != 4:
+            continue
+        try:
+            coords = [float(value) for value in bbox]
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if (
+            not all(math.isfinite(value) and 0 <= value <= 1 for value in coords)
+            or coords[2] <= coords[0]
+            or coords[3] <= coords[1]
+        ):
+            continue
+        cleaned.append({"char": ch, "bbox": coords})
     data["glyphs"] = cleaned
     return data
 
@@ -117,7 +130,10 @@ def generate_missing_glyph(char: str, style: str, reference_images: list[bytes])
     from google.genai import types
 
     client = _get_client()
-    case_hint = "uppercase" if char.isupper() else ("a digit" if char.isdigit() else "lowercase")
+    if char in "@*":
+        case_hint = "a symbol"
+    else:
+        case_hint = "uppercase" if char.isupper() else ("a digit" if char.isdigit() else "lowercase")
     prompt = GENERATE_PROMPT_TEMPLATE.format(style=style or "natural handwriting", char=char, case_hint=case_hint)
     contents: list = [prompt]
     for ref in reference_images[:6]:
