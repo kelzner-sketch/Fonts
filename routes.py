@@ -25,7 +25,23 @@ CHARSETS = {
         + [chr(c) for c in range(ord("A"), ord("Z") + 1)]
         + [str(d) for d in range(10)]
     ),
+    "extended": (
+        [chr(c) for c in range(ord("a"), ord("z") + 1)]
+        + [chr(c) for c in range(ord("A"), ord("Z") + 1)]
+        + [str(d) for d in range(10)]
+        + ["@", "*"]
+    ),
 }
+SUPPORTED_GLYPHS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@*")
+SUPPORTED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
+
+
+def _validate_glyph_list(values: list[str]) -> list[str]:
+    if any(len(value) != 1 or value not in SUPPORTED_GLYPHS for value in values):
+        raise ValueError("glyphs must be supported single-character ASCII values")
+    if len(values) != len(set(values)):
+        raise ValueError("glyphs must not contain duplicates")
+    return values
 
 MAX_UPLOAD_BYTES = 12 * 1024 * 1024
 MAX_IMAGE_PIXELS = 30_000_000
@@ -68,7 +84,12 @@ def create_app(static_dir: str) -> FastAPI:
 
     @api.post("/handwriting/analyze")
     async def analyze_handwriting(file: UploadFile = File(...)):
-        if file.content_type and not file.content_type.startswith("image/"):
+        suffix = os.path.splitext(file.filename or "")[1].lower()
+        if (
+            file.content_type
+            and not file.content_type.startswith("image/")
+            and suffix not in SUPPORTED_IMAGE_SUFFIXES
+        ):
             raise HTTPException(415, "Please upload an image file.")
         raw = await file.read(MAX_UPLOAD_BYTES + 1)
         if len(raw) > MAX_UPLOAD_BYTES:
@@ -105,8 +126,8 @@ def create_app(static_dir: str) -> FastAPI:
         @field_validator("char")
         @classmethod
         def valid_char(cls, value: str) -> str:
-            if len(value) != 1 or not value.isascii() or not value.isalnum():
-                raise ValueError("char must be one ASCII letter or digit")
+            if len(value) != 1 or value not in SUPPORTED_GLYPHS:
+                raise ValueError("char must be one supported ASCII glyph")
             return value
 
         @field_validator("bbox")
@@ -163,6 +184,11 @@ def create_app(static_dir: str) -> FastAPI:
         existing_chars: list[str]
         charset: str = "lowercase"
         requested_chars: list[str] | None = None
+
+        @field_validator("existing_chars", "requested_chars")
+        @classmethod
+        def valid_chars(cls, value: list[str] | None) -> list[str] | None:
+            return _validate_glyph_list(value) if value is not None else None
 
     @api.post("/handwriting/generate-missing")
     async def generate_missing(body: GenerateMissingRequest):
@@ -234,11 +260,16 @@ def create_app(static_dir: str) -> FastAPI:
         char: str
         existing_chars: list[str]
 
+        @field_validator("existing_chars")
+        @classmethod
+        def valid_existing_chars(cls, value: list[str]) -> list[str]:
+            return _validate_glyph_list(value)
+
         @field_validator("char")
         @classmethod
         def valid_char(cls, value: str) -> str:
-            if len(value) != 1 or not value.isascii() or not value.isalnum():
-                raise ValueError("char must be one ASCII letter or digit")
+            if len(value) != 1 or value not in SUPPORTED_GLYPHS:
+                raise ValueError("char must be one supported ASCII glyph")
             return value
 
     @api.post("/handwriting/regenerate-glyph")
@@ -275,6 +306,11 @@ def create_app(static_dir: str) -> FastAPI:
         session_id: str
         font_name: str = "MyHandwriting"
         chars: list[str]
+
+        @field_validator("chars")
+        @classmethod
+        def valid_chars(cls, value: list[str]) -> list[str]:
+            return _validate_glyph_list(value)
 
     @api.post("/handwriting/build-font")
     async def build_font(body: BuildFontRequest):

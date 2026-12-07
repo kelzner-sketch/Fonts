@@ -50,7 +50,11 @@ bash start.sh
 ## Reliability limits
 
 - Uploads accept PNG, JPG, and WebP up to 12 MB and 30 megapixels.
+- Uploads are decoded from their image bytes when browser MIME labels are missing
+  or incorrect; accepted extensions still must contain a valid supported image.
 - Images are orientation-corrected and reduced to a 2200 px analysis copy.
+- The extended charset adds `@` and `*` to letters and digits. Other punctuation
+  remains outside AI detection and generation.
 - Missing glyphs are generated as ordered specimen sheets of up to 12
   characters. This keeps stroke and proportion decisions coherent while local
   grid extraction makes each cell independently retryable.

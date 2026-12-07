@@ -3,16 +3,15 @@ real installable TTF font using OpenCV contour tracing + fontTools.
 
 Pipeline per glyph:
   1. Load image, convert to grayscale.
-  2. Binarize with Otsu threshold (ink = dark pixels on light background).
+  2. Use Otsu threshold on a 4x grayscale enlargement to locate antialiased edges.
   3. Find contours with hierarchy (cv2.RETR_CCOMP) so holes (e.g. the counter
      of an "o" or "a") are detected separately from outer strokes.
-  4. Simplify each contour with approxPolyDP to keep point counts sane.
+  4. Simplify each contour with a tighter approxPolyDP tolerance.
   5. Rescale contour points from image pixel space (y-down) into font units
      (y-up, UPM em square), aligned to a shared baseline/x-height so all
      glyphs sit consistently in a line of text.
-  6. Feed contours into a fontTools TTGlyphPen to build a glyf-table glyph
-     with straight line segments (sufficiently smooth at typical letter
-     sizes; no quadratic fitting needed for MVP).
+  6. Feed quarter-pixel contours into fontTools TTGlyphPen to build a
+     higher-fidelity glyf-table outline.
   7. Assemble a full font with FontBuilder: cmap, glyf, hmtx, name tables.
 """
 
@@ -39,6 +38,7 @@ DESCENT = -200
 CAP_HEIGHT = 700
 BASELINE = 0
 PADDING_RATIO = 0.08  # left/right side-bearing as a fraction of glyph width
+CONTOUR_SCALE = 4  # trace antialiased raster edges at quarter-pixel precision
 
 
 @dataclass
@@ -49,14 +49,22 @@ class GlyphContours:
 
 
 def _binarize(img: Image.Image) -> np.ndarray:
-    """Return a binary mask (255 = ink) from a PIL image."""
-    arr = np.array(img.convert("L"))
-    # Otsu picks a global threshold automatically; works well for photos of
-    # dark ink on lighter paper as well as clean AI-generated glyph images.
-    _, mask = cv2.threshold(arr, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-    # Light denoise to drop stray pixels from JPEG/photo artifacts.
-    kernel = np.ones((3, 3), np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+    """Return a 4x binary mask, preserving antialiased and thin stroke edges."""
+    gray = np.asarray(img.convert("L"))
+    threshold, _ = cv2.threshold(
+        gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU
+    )
+    height, width = gray.shape
+    # Estimate subpixel edge position from the original grayscale coverage.
+    # Morphological opening erases thin handwriting and detached marks (i/j dots).
+    enlarged = cv2.resize(
+        gray,
+        (width * CONTOUR_SCALE, height * CONTOUR_SCALE),
+        interpolation=cv2.INTER_CUBIC,
+    )
+    _, mask = cv2.threshold(
+        enlarged, threshold, 255, cv2.THRESH_BINARY_INV
+    )
     return mask
 
 
@@ -65,11 +73,12 @@ def _extract_polygons(mask: np.ndarray) -> tuple[list[np.ndarray], np.ndarray]:
     contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
     polys = []
     for c in contours:
-        if cv2.contourArea(c) < 4:
+        # Keep same noise cutoff as native-resolution tracing, despite 4x area.
+        if cv2.contourArea(c) < 4 * CONTOUR_SCALE**2:
             polys.append(None)
             continue
         peri = cv2.arcLength(c, True)
-        eps = max(0.4, 0.0035 * peri)
+        eps = max(0.4, 0.0018 * peri)
         approx = cv2.approxPolyDP(c, eps, True)
         polys.append(approx.reshape(-1, 2))
     return polys, hierarchy
@@ -93,8 +102,8 @@ def image_to_font_contours(image_bytes: bytes, char: str) -> GlyphContours | Non
 
     x0, x1 = xs.min(), xs.max()
     y0, y1 = ys.min(), ys.max()
-    ink_w = max(1, x1 - x0)
-    ink_h = max(1, y1 - y0)
+    ink_w = max(1.0, (x1 - x0) / CONTOUR_SCALE)
+    ink_h = max(1.0, (y1 - y0) / CONTOUR_SCALE)
 
     # Scale so the glyph's ink height maps to CAP_HEIGHT, preserving aspect
     # ratio. Center horizontally within its own advance box later.
@@ -107,8 +116,8 @@ def image_to_font_contours(image_bytes: bytes, char: str) -> GlyphContours | Non
         is_hole = hierarchy[idx][3] != -1  # has a parent -> it's a hole
         pts = []
         for px, py in poly:
-            fx = (px - x0) * scale
-            fy = (y1 - py) * scale  # flip y: image y-down -> font y-up
+            fx = ((px - x0) / CONTOUR_SCALE) * scale
+            fy = ((y1 - py) / CONTOUR_SCALE) * scale  # image y-down -> font y-up
             pts.append((fx, fy))
         # Enforce winding: outer contours positive signed area, holes
         # negative, matching the non-zero fill rule.

@@ -1,4 +1,5 @@
 import io
+import os
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -48,6 +49,91 @@ class HandwritingApiTests(unittest.TestCase):
             files={"file": ("notes.txt", b"not an image", "text/plain")},
         )
         self.assertEqual(response.status_code, 415)
+
+    @patch("routes.gemini_utils.analyze_handwriting")
+    def test_analyze_accepts_valid_image_with_misreported_mime_type(self, analyze):
+        analyze.return_value = {"style": "rounded", "glyphs": []}
+        response = self.client.post(
+            "/api/handwriting/analyze",
+            files={"file": ("sample.png", image_bytes(), "application/octet-stream")},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        analyze.assert_called_once()
+
+    def test_analyze_rejects_invalid_image_even_with_supported_extension(self):
+        response = self.client.post(
+            "/api/handwriting/analyze",
+            files={"file": ("sample.png", b"not an image", "application/octet-stream")},
+        )
+        self.assertEqual(response.status_code, 400)
+
+    @patch("routes.split_glyph_sheet")
+    @patch("routes.gemini_utils.generate_glyph_sheet")
+    def test_extended_charset_generates_at_and_asterisk(self, generate, split):
+        session_id = session_store.new_session()
+        Image.new("RGB", (20, 20), "white").save(
+            session_store.glyph_path(session_id, "a"), format="PNG"
+        )
+        generated_image = image_bytes((20, 20))
+        generate.return_value = b"generated sheet"
+        split.return_value = ({"@": generated_image, "*": generated_image}, [])
+
+        response = self.client.post(
+            "/api/handwriting/generate-missing",
+            json={
+                "session_id": session_id,
+                "existing_chars": ["a"],
+                "charset": "extended",
+                "requested_chars": ["@", "*"],
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([g["char"] for g in response.json()["generated"]], ["@", "*"])
+        self.assertTrue(os.path.isfile(session_store.glyph_path(session_id, "@")))
+        self.assertTrue(os.path.isfile(session_store.glyph_path(session_id, "*")))
+        self.assertEqual(generate.call_args.args[0], ["@", "*"])
+
+    @patch("routes.gemini_utils.generate_missing_glyph")
+    def test_regenerate_accepts_at_sign(self, generate):
+        session_id = session_store.new_session()
+        Image.new("RGB", (20, 20), "white").save(
+            session_store.glyph_path(session_id, "a"), format="PNG"
+        )
+        generate.return_value = image_bytes((20, 20))
+
+        response = self.client.post(
+            "/api/handwriting/regenerate-glyph",
+            json={"session_id": session_id, "char": "@", "existing_chars": ["a"]},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["char"], "@")
+
+    def test_build_font_preserves_symbol_mappings(self):
+        session_id = session_store.new_session()
+        for char in ("@", "*"):
+            from PIL import ImageDraw
+
+            image = Image.new("RGB", (40, 40), "white")
+            ImageDraw.Draw(image).line((5, 5, 35, 35), fill="black", width=5)
+            image.save(session_store.glyph_path(session_id, char), format="PNG")
+
+        response = self.client.post(
+            "/api/handwriting/build-font",
+            json={"session_id": session_id, "chars": ["@", "*"]},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["glyph_count"], 2)
+        font_response = self.client.get(response.json()["font_url"])
+        self.assertEqual(font_response.status_code, 200)
+        from fontTools.ttLib import TTFont
+
+        font = TTFont(io.BytesIO(font_response.content))
+        self.assertIn(ord("@"), font.getBestCmap())
+        self.assertIn(ord("*"), font.getBestCmap())
 
     def test_generate_rejects_oversized_batch_before_provider_call(self):
         session_id = session_store.new_session()
